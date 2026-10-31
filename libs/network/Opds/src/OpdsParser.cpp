@@ -81,7 +81,7 @@ void OpdsParser::clear() {
   feedTitle.clear();
   inFeedTitle = false;
   entryAcqRank = -1;
-  entryHasPlainEpub = false;
+  entryEpubScore = 0;
   facetEntries.clear();
   lastFacetGroup.clear();
   inEntryLink = false;
@@ -149,7 +149,7 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
     self->inTitle = self->inAuthor = self->inAuthorName = self->inId = false;
     self->inSummary = self->summaryIsContent = self->descInMarkup = false;
     self->entryAcqRank = -1;
-    self->entryHasPlainEpub = false;
+    self->entryEpubScore = 0;
     self->inEntryLink = false;
     self->chosenLinkIsPurchase = false;
     self->inPrice = false;
@@ -221,17 +221,15 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
         if (rank >= 0 && (isEpubType || isLcpType)) {
           // Prefer higher-ranked acquisitions (open-access over borrow,
           // never buy/sample); at equal rank prefer a direct EPUB over an
-          // LCP license, and a plain EPUB path over derived formats.
-          const bool isPlainEpub = isEpubType && (strstr(href, ".epub") != nullptr || strstr(href, "/epub/") != nullptr);
-          const bool better =
-              self->currentEntry.type != OpdsEntryType::BOOK || rank > self->entryAcqRank ||
-              (rank == self->entryAcqRank &&
-               ((isEpubType && self->currentEntry.lcpLicense) || (isPlainEpub && !self->entryHasPlainEpub)));
+          // LCP license, ranked by opdsEpubHrefScore().
+          const int epubScore = isEpubType ? opdsEpubHrefScore(href) : 0;
+          const bool better = self->currentEntry.type != OpdsEntryType::BOOK || rank > self->entryAcqRank ||
+                              (rank == self->entryAcqRank && epubScore > self->entryEpubScore);
           if (better) {
             self->currentEntry.type = OpdsEntryType::BOOK;
             assignBounded(self->currentEntry.href, href, MAX_HREF_CHARS);
             self->entryAcqRank = rank;
-            self->entryHasPlainEpub = isPlainEpub;
+            self->entryEpubScore = epubScore;
             self->currentEntry.lcpLicense = isLcpType;
             self->currentEntry.purchase = rank == 0;
             self->currentEntry.detail.clear();

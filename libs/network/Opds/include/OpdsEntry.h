@@ -74,6 +74,44 @@ inline int opdsAcquisitionRank(const char* rel) {
   return -1;  // preview/sample, or not an acquisition rel
 }
 
+/**
+ * Optional application preference for device-optimized EPUB variants, e.g.
+ * {".x4.epub", ".x3.epub"}: hrefs containing an earlier variant win over later
+ * variants, which win over plain EPUBs. The array must outlive the parsers;
+ * pass nullptr/0 to clear. Not thread-safe; set it before fetching feeds.
+ */
+struct OpdsEpubPreference {
+  const char* const* variants = nullptr;
+  size_t count = 0;
+};
+
+inline OpdsEpubPreference& opdsEpubPreference() {
+  static OpdsEpubPreference preference;
+  return preference;
+}
+
+inline void opdsSetPreferredEpubVariants(const char* const* variants, const size_t count) {
+  opdsEpubPreference() = {variants, variants ? count : 0};
+}
+
+/**
+ * Preference score of a direct EPUB acquisition href, compared between links of
+ * equal acquisition rank (higher wins, ties keep the first link): a preferred
+ * variant, then a ".epub" path, then an "/epub/" path, then any other EPUB.
+ * LCP licenses and indirect links are scored 0 by the callers.
+ */
+inline int opdsEpubHrefScore(const char* href) {
+  const OpdsEpubPreference& preference = opdsEpubPreference();
+  for (size_t i = 0; i < preference.count; i++) {
+    if (preference.variants[i] && strstr(href, preference.variants[i]) != nullptr) {
+      return static_cast<int>(4 + preference.count - i);
+    }
+  }
+  if (strstr(href, ".epub") != nullptr) return 3;
+  if (strstr(href, "/epub/") != nullptr) return 2;
+  return 1;
+}
+
 // Shared memory bounds for both feed parsers.
 namespace OpdsLimits {
 constexpr size_t ENTRY_STORAGE_CAPACITY = 64;

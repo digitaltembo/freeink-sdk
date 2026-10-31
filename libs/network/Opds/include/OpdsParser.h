@@ -125,10 +125,10 @@ class OpdsParser final : public Print {
   bool inAuthorName = false;
   bool inId = false;
   bool collectCurrentEntry = false;
-  // Best acquisition rank committed for the current entry, and whether that
-  // href points at a plain EPUB (see opdsAcquisitionRank()).
+  // Best acquisition rank and EPUB href score committed for the current entry
+  // (see opdsAcquisitionRank() and opdsEpubHrefScore()).
   int entryAcqRank = -1;
-  bool entryHasPlainEpub = false;
+  int entryEpubScore = 0;
   // Inside an entry's <link> element (OPDS 1.x price is a child element:
   // <link ...><opds:price currencycode="USD">4.99</opds:price></link>).
   bool inEntryLink = false;

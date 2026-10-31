@@ -261,7 +261,7 @@ void Opds2Parser::onContainerStart(const bool isObject) {
     case Scope::PUB:
       currentEntry = OpdsEntry{};
       pubAcqRank = -1;
-      pubHasPlainEpub = false;
+      pubEpubScore = 0;
       break;
     case Scope::GROUP:
       beginGroup();
@@ -514,17 +514,16 @@ void Opds2Parser::commitPubLink() {
     return;
   }
 
-  const bool isPlainEpub =
-      link.typeEpub && (link.href.find(".epub") != std::string::npos || link.href.find("/epub/") != std::string::npos);
+  const int epubScore = link.typeEpub ? opdsEpubHrefScore(link.href.c_str()) : 0;
 
   // Preference order: higher acquisition rank (open-access > acquisition >
   // borrow > buy); at equal rank a direct EPUB beats an indirect link; among
-  // direct EPUBs a plain .epub path beats a derived format (kepub etc.).
+  // direct EPUBs the higher opdsEpubHrefScore() wins.
   bool better = currentEntry.href.empty() || link.acqRank > pubAcqRank;
   if (!better && link.acqRank == pubAcqRank) {
     if (link.typeEpub && (currentEntry.indirect || currentEntry.lcpLicense)) {
       better = true;  // a direct EPUB beats both an indirect hop and an LCP license
-    } else if (link.typeEpub && !currentEntry.indirect && isPlainEpub && !pubHasPlainEpub) {
+    } else if (link.typeEpub && !currentEntry.indirect && epubScore > pubEpubScore) {
       better = true;
     } else if (link.typeLcp && currentEntry.indirect && !currentEntry.lcpLicense) {
       better = true;  // a fulfillable LCP license beats an opaque indirect hop
@@ -536,7 +535,7 @@ void Opds2Parser::commitPubLink() {
   currentEntry.lcpLicense = link.typeLcp;
   currentEntry.indirect = !link.typeEpub && !link.typeLcp;
   pubAcqRank = link.acqRank;
-  pubHasPlainEpub = isPlainEpub;
+  pubEpubScore = epubScore;
   currentEntry.purchase = link.acqRank == 0;
   currentEntry.detail.clear();
   if (currentEntry.purchase && !link.priceValue.empty()) {
