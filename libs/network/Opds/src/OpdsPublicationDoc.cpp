@@ -29,6 +29,7 @@ struct PubDocCtx {
 
   int bestRank = -1;
   bool bestIsEpub = false;
+  int bestEpubScore = 0;
 };
 
 void onKey(void* ud, const char* key, size_t len) {
@@ -74,14 +75,19 @@ void onObjectStart(void* ud) {
 void onObjectEnd(void* ud) {
   auto& ctx = *static_cast<PubDocCtx*>(ud);
   if (ctx.linkObjectDepth != 0 && ctx.depth == ctx.linkObjectDepth) {
-    // Prefer a real EPUB, then higher acquisition rank; commit the winner.
+    // Prefer a real EPUB, then higher acquisition rank, then a higher
+    // opdsEpubHrefScore(); commit the winner.
     if (!ctx.link.href.empty() && ctx.link.rank >= 0) {
+      const int epubScore = ctx.link.isEpub ? opdsEpubHrefScore(ctx.link.href.c_str()) : 0;
       const bool better = ctx.outHref->empty() || (ctx.link.isEpub && !ctx.bestIsEpub) ||
-                          (ctx.link.isEpub == ctx.bestIsEpub && ctx.link.rank > ctx.bestRank);
+                          (ctx.link.isEpub == ctx.bestIsEpub &&
+                           (ctx.link.rank > ctx.bestRank ||
+                            (ctx.link.rank == ctx.bestRank && epubScore > ctx.bestEpubScore)));
       if (better) {
         *ctx.outHref = ctx.link.href;
         ctx.bestRank = ctx.link.rank;
         ctx.bestIsEpub = ctx.link.isEpub;
+        ctx.bestEpubScore = epubScore;
       }
     }
     ctx.linkObjectDepth = 0;
@@ -168,6 +174,7 @@ struct PubDoc2Ctx {
     OpdsAvailability avail;
   } link;
   int bestRank = -1;
+  int bestEpubScore = 0;
 
   // Preferred title language (primary subtag, lowercase) and per-title lock, so
   // a localized title object resolves to the UI language, not the first entry.
@@ -354,8 +361,12 @@ void pubApplyLink(PubDoc2Ctx& c) {
     }
     return;
   }
-  if (!c.out->acquisitionHref.empty() && c.link.rank <= c.bestRank) return;
+  // At equal rank, a direct EPUB with a higher opdsEpubHrefScore() wins.
+  const int epubScore = c.link.isEpub ? opdsEpubHrefScore(c.link.href.c_str()) : 0;
+  if (!c.out->acquisitionHref.empty() && c.link.rank < c.bestRank) return;
+  if (!c.out->acquisitionHref.empty() && c.link.rank == c.bestRank && epubScore <= c.bestEpubScore) return;
   c.bestRank = c.link.rank;
+  c.bestEpubScore = epubScore;
   c.out->acquisitionHref = c.link.href;
   c.out->indirect = !c.link.isEpub;
   c.out->purchase = c.link.rank == 0;

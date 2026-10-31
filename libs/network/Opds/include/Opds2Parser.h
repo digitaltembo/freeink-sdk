@@ -186,10 +186,10 @@ class Opds2Parser final : public Print {
     std::string priceValue;     // raw decimal from the price object
     std::string priceCurrency;  // ISO 4217 code
   } link;
-  // Best acquisition rank already committed for the current publication, and
-  // whether that href points at a plain EPUB (see commitPubLink()).
+  // Best acquisition rank and EPUB href score already committed for the
+  // current publication (see commitPubLink()).
   int pubAcqRank = -1;
-  bool pubHasPlainEpub = false;
+  int pubEpubScore = 0;
 
   // Indices of top-level (non-group) navigation entries, for deduplication
   // against groups at flush().
