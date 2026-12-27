@@ -5,6 +5,7 @@
 #include "fake_ble.h"
 
 #include <Preferences.h>
+#include <nimble/nimble_port.h>
 
 #include <algorithm>
 #include <atomic>
@@ -170,6 +171,43 @@ uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, uint32_t) {
   return 1;
 }
 
+// --- NimBLE event queue -----------------------------------------------------------
+namespace {
+std::atomic<size_t> g_eventsOutstanding{0};
+std::atomic<size_t> g_eventsAtLastDeinit{0};
+std::atomic<size_t> g_scanStopsOnHostTask{0};
+std::atomic<size_t> g_scanStopsOffHostTask{0};
+thread_local bool t_onHostTask = false;
+ble_npl_eventq g_defaultQueue;
+bool delayNextEvent = false;
+ble_npl_event* delayedEvent = nullptr;
+}  // namespace
+
+ble_npl_eventq* nimble_port_get_dflt_eventq() { return &g_defaultQueue; }
+
+void ble_npl_event_init(ble_npl_event* ev, ble_npl_event_fn* fn, void* arg) {
+  if (!ev->inPool) g_eventsOutstanding++;
+  ev->inPool = true;
+  ev->fn = fn;
+  ev->arg = arg;
+}
+
+void ble_npl_event_deinit(ble_npl_event* ev) {
+  if (ev->inPool) g_eventsOutstanding--;
+  ev->inPool = false;
+}
+
+void ble_npl_eventq_put(ble_npl_eventq*, ble_npl_event* ev) {
+  if (delayNextEvent) {
+    delayNextEvent = false;
+    delayedEvent = ev;
+    return;
+  }
+  t_onHostTask = true;
+  ev->fn(ev);
+  t_onHostTask = false;
+}
+
 // --- Fake stack state -----------------------------------------------------------
 namespace fakeble {
 
@@ -181,6 +219,7 @@ struct FakeState {
   size_t connectCalls = 0;
   std::vector<std::string> connectAddresses;
   bool failConnects = false;
+  bool failSecurity = false;
   std::vector<std::unique_ptr<NimBLERemoteCharacteristic>> owned;
   std::vector<NimBLERemoteCharacteristic*> chars;
   NimBLERemoteService service;
@@ -241,7 +280,7 @@ struct FakeState {
     if (client->callbacks_ != nullptr) client->callbacks_->onDisconnect(client, 0x08);
   }
 
-  void advertise(const char* addr, const char* name) {
+  void advertise(const char* addr, const char* name, bool connectable) {
     if (!scan.scanning_ || scan.callbacks_ == nullptr) return;
     if (scan.maxResults_ != 0 &&
         std::find(scan.retained_.begin(), scan.retained_.end(), addr) == scan.retained_.end()) {
@@ -250,6 +289,7 @@ struct FakeState {
     NimBLEAdvertisedDevice dev;
     dev.address_ = NimBLEAddress(std::string(addr), 0);
     dev.name_ = name;
+    dev.connectable_ = connectable;
     scan.callbacks_->onResult(&dev);
   }
 
@@ -272,6 +312,7 @@ struct FakeState {
     connectCalls = 0;
     connectAddresses.clear();
     failConnects = false;
+    failSecurity = false;
     delete client;
     client = nullptr;
     scan = NimBLEScan();
@@ -337,7 +378,10 @@ int addInputReport(uint8_t reportId) { return state().addInput(reportId); }
 void setValue(int index, const uint8_t* data, size_t len) { state().set(index, data, len); }
 bool notify(int index, const uint8_t* data, size_t len) { return state().notify(index, data, len); }
 
-void advertise(const char* addr, const char* name) { state().advertise(addr, name); }
+void advertise(const char* addr, const char* name, bool connectable) { state().advertise(addr, name, connectable); }
+void endScan() { state().scan.stop(); }
+bool scanIsActive() { return state().scan.isActiveScan(); }
+bool scanFiltersDuplicates() { return state().scan.filtersDuplicates(); }
 size_t retainedScanResults() { return state().retained(); }
 
 void holdAt(Stage stage) {
@@ -375,6 +419,7 @@ bool taskDeletedWhileHeld() { return g_deletedWhileHeld; }
 size_t connectCalls() { return state().connectCalls; }
 std::vector<std::string> connectAddresses() { return state().connectAddresses; }
 void failConnects(bool fail) { state().failConnects = fail; }
+void failSecurity(bool fail) { state().failSecurity = fail; }
 void failServiceSearchByUuid(bool fail) { state().uuidSearchFails = fail; }
 unsigned long clockMs() { return g_clockMs.load(); }
 void advanceMillis(uint32_t ms) { g_clockMs += ms; }
@@ -414,6 +459,10 @@ const std::vector<NimBLERemoteCharacteristic*>& NimBLERemoteService::getCharacte
 bool NimBLEClient::connect(const NimBLEAddress& address) {
   state().connectCalls++;
   state().connectAddresses.push_back(address.toString());
+  if (connected_ || disconnecting_) {  // like NimBLE: only a DISCONNECTED client connects
+    state().lastError = BLE_HS_EREJECT;
+    return false;
+  }
   if (holdHere(Stage::Connect) || state().failConnects) {
     state().lastError = BLE_HS_ETIMEOUT;
     return false;
@@ -435,7 +484,7 @@ bool NimBLEClient::disconnect() {
 
 bool NimBLEClient::isConnected() const { return connected_; }
 
-bool NimBLEClient::secureConnection() { return !holdHere(Stage::Security); }
+bool NimBLEClient::secureConnection() { return !holdHere(Stage::Security) && !state().failSecurity; }
 
 bool NimBLEClient::cancelConnect() {
   releaseHeld(true);
@@ -468,7 +517,7 @@ void NimBLEClient::setConnectionParams(uint16_t, uint16_t, uint16_t, uint16_t) {
 void NimBLEClient::setClientCallbacks(NimBLEClientCallbacks* callbacks, bool) { callbacks_ = callbacks; }
 
 void NimBLEScan::setScanCallbacks(NimBLEScanCallbacks* callbacks, bool) { callbacks_ = callbacks; }
-void NimBLEScan::setActiveScan(bool) {}
+void NimBLEScan::setActiveScan(bool active) { active_ = active; }
 void NimBLEScan::setInterval(uint16_t) {}
 void NimBLEScan::setWindow(uint16_t) {}
 void NimBLEScan::setMaxResults(uint8_t maxResults) { maxResults_ = maxResults; }
@@ -478,6 +527,7 @@ bool NimBLEScan::start(uint32_t, bool, bool) {
 }
 bool NimBLEScan::isScanning() const { return scanning_; }
 bool NimBLEScan::stop() {
+  (t_onHostTask ? g_scanStopsOnHostTask : g_scanStopsOffHostTask)++;
   scanning_ = false;
   return true;
 }
@@ -530,7 +580,20 @@ void resetTeardownInstrumentation() {
   releaseDeinit();
   g_teardownStallMs = 0;
   g_maxTeardownOverlap = 0;
+  g_eventsAtLastDeinit = 0;
+  g_scanStopsOnHostTask = 0;
+  g_scanStopsOffHostTask = 0;
 }
+
+void delayNextHostEvent() { delayNextEvent = true; }
+void runDelayedHostEvent() {
+  ble_npl_eventq_put(&g_defaultQueue, delayedEvent);
+  delayedEvent = nullptr;
+}
+size_t eventsOutstanding() { return g_eventsOutstanding.load(); }
+size_t eventsOutstandingAtLastDeinit() { return g_eventsAtLastDeinit.load(); }
+size_t scanStopsOnHostTask() { return g_scanStopsOnHostTask.load(); }
+size_t scanStopsOffHostTask() { return g_scanStopsOffHostTask.load(); }
 
 }  // namespace fakeble
 
@@ -540,6 +603,7 @@ bool NimBLEDevice::init(const std::string&) {
 }
 bool NimBLEDevice::deinit(bool) {
   TeardownScope scope;
+  g_eventsAtLastDeinit = g_eventsOutstanding.load();
   if (g_deinitHoldArmed.exchange(false)) {
     g_deinitHeld = true;
     while (!g_deinitReleased.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -586,8 +650,9 @@ uint8_t Preferences::getUChar(const char* key, uint8_t defaultValue) {
 
 size_t Preferences::getBytes(const char* key, void* buf, size_t maxLen) {
   const auto it = state().nvs.find(ns_ + "/" + key);
-  if (it == state().nvs.end() || buf == nullptr) return 0;
-  const size_t len = std::min(maxLen, it->second.size());
+  // Like the ESP32 Preferences: a buffer smaller than the stored value reads nothing.
+  if (it == state().nvs.end() || buf == nullptr || maxLen < it->second.size()) return 0;
+  const size_t len = it->second.size();
   std::memcpy(buf, it->second.data(), len);
   return len;
 }

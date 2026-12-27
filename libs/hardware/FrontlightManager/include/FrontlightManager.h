@@ -6,12 +6,13 @@
 // boards without one (e.g. Xteink X4/X3), so it is always safe to construct.
 //
 // Two topologies, selected purely by the board profile:
-//   * Single channel (de-link primary LED, LilyGo backlight, Murphy): one PWM pin
+//   * Single channel (Silkscreen primary LED, LilyGo backlight, Murphy): one PWM pin
 //     (frontlight.gpio). setColorTemperature() is a no-op.
 //   * Warm/cool pair (Xteink X4 Pro: cool=GPIO8, warm=GPIO9): two independent PWM
 //     channels. Overall brightness is the total light; color temperature splits that
 //     total between the cool (gpio) and warm (gpioWarm) strings, so brightness stays
-//     roughly constant as the color shifts. setColorTemperature() drives the mix.
+//     roughly constant as the color shifts. Metalio Plus drives both strings at the selected
+//     brightness at neutral and fades one toward each color endpoint. setColorTemperature() drives the mix.
 
 #include <Arduino.h>
 #include <BoardConfig.h>
@@ -23,7 +24,7 @@ class FrontlightManager {
 
   // Set brightness as a 0-100 percentage, mapped to duty through a perceptual
   // gamma-1.6554 curve (1% is the smallest non-zero duty step, not 1% linear
-  // duty). 0 turns the light off. On a warm/cool board this is the TOTAL
+  // duty). 0 turns the light off. On most warm/cool boards this is the TOTAL
   // brightness; the current color-temperature split is preserved.
   void setBrightness(uint8_t percent);
 

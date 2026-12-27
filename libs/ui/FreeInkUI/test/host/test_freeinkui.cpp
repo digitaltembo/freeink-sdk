@@ -317,6 +317,92 @@ void testDisplayTargetAlphaFont() {
   target.setFont(kNotoSansFont);  // restore for any later use
 }
 
+#if FREEINK_UI_GRAY16
+// With a 16-level frame attached, grays are flat levels and glyph coverage is
+// blended over what is under it; the 1-bit frame is still drawn. Levels are
+// ink: 0 = white .. 15 = darkest, left pixel in the high nibble.
+void testDisplayTargetGray16() {
+  constexpr int16_t W = 32, H = 16, WB = W / 8;
+  uint8_t fb[WB * H];
+  uint8_t gray[W / 2 * H];
+  const auto level = [&](int x, int y) { return (gray[y * (W / 2) + x / 2] >> ((x & 1) ? 0 : 4)) & 0x0F; };
+  const auto ink = [&](int x, int y) { return ((fb[y * WB + (x >> 3)] >> (7 - (x & 7))) & 0x01) == 0; };
+
+  DisplayTarget target(fb, W, H, WB, Orientation::LandscapeCounterClockwise);
+  std::memset(fb, 0xFF, sizeof(fb));
+  std::memset(gray, 0x00, sizeof(gray));
+  target.setGray16(gray);
+  target.fill(Rect{0, 0, 4, 4}, Paint::solid(Color::Black));
+  target.fill(Rect{4, 0, 4, 4}, Paint::solid(Color::DarkGray));
+  target.fill(Rect{8, 0, 4, 4}, Paint::solid(Color::LightGray));
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      CHECK_EQ(level(x, y), 15);
+      CHECK_EQ(level(x + 4, y), 11);
+      CHECK_EQ(level(x + 8, y), 4);
+      CHECK(ink(x, y));
+    }
+  }
+  CHECK_EQ(level(12, 0), 0);  // untouched paper
+  CHECK_EQ(level(3, 4), 0);
+  target.fill(Rect{0, 8, 1, 1}, Paint::solid(Color::Black));
+  CHECK_EQ(gray[8 * (W / 2)], 0xF0);  // left pixel is the high nibble
+
+  static constexpr FontGlyph glyphs8x8[] = {{0, 8, 8, 9, 0, -8}};
+  static uint8_t cover[32];
+  static const BitmapFont font = {cover, glyphs8x8, 'A', 'A', 10, 8, 8, 8, 4};
+  target.setFont(0, font);
+  const TextStyle style{};
+  // Coverage 5 of 15 on white paper is level 5 across the glyph; below half,
+  // the 1-bit frame gets no ink.
+  std::memset(cover, 0x55, sizeof(cover));
+  std::memset(fb, 0xFF, sizeof(fb));
+  std::memset(gray, 0x00, sizeof(gray));
+  target.text(Rect{0, 0, W, H}, "A", style);
+  int covered = 0, inked = 0;
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      if (level(x, y) == 5) ++covered;
+      else CHECK_EQ(level(x, y), 0);
+      if (ink(x, y)) ++inked;
+    }
+  CHECK_EQ(covered, 64);
+  CHECK_EQ(inked, 0);
+  // Coverage 10 is level 10 and inks the 1-bit frame.
+  std::memset(cover, 0xAA, sizeof(cover));
+  std::memset(fb, 0xFF, sizeof(fb));
+  std::memset(gray, 0x00, sizeof(gray));
+  target.text(Rect{0, 0, W, H}, "A", style);
+  CHECK_EQ(level(3, 5), 10);
+  CHECK(ink(3, 5));
+  // White text at coverage 5 over black lifts it a third of the way.
+  std::memset(cover, 0x55, sizeof(cover));
+  std::memset(gray, 0xFF, sizeof(gray));
+  TextStyle white = style;
+  white.color = Color::White;
+  target.text(Rect{0, 0, W, H}, "A", white);
+  CHECK_EQ(level(3, 5), 10);
+
+  // Rotation: logical (0, 0) in Portrait is panel (0, H - 1).
+  DisplayTarget portrait(fb, W, H, WB, Orientation::Portrait);
+  std::memset(gray, 0x00, sizeof(gray));
+  portrait.setGray16(gray);
+  portrait.fill(Rect{0, 0, 1, 1}, Paint::solid(Color::Black));
+  CHECK_EQ(level(0, H - 1), 15);
+  CHECK_EQ(level(1, H - 1), 0);
+
+  // Detached, the frame is left alone and coverage dithers as before.
+  target.setGray16(nullptr);
+  std::memset(gray, 0x00, sizeof(gray));
+  std::memset(fb, 0xFF, sizeof(fb));
+  target.text(Rect{0, 0, W, H}, "A", style);
+  CHECK_EQ(level(3, 5), 0);
+  CHECK(ink(3, 5) || ink(4, 5) || ink(3, 6) || ink(4, 6));  // coverage 5 dithers some ink
+  target.setFont(kNotoSansFont);
+}
+
+#endif  // FREEINK_UI_GRAY16
+
 void testStackFillsExactly() {
   // header + flex content + footer: classic screen split.
   Stack<3> stack(Rect{0, 0, 480, 800}, Axis::Column, 0);
@@ -367,6 +453,81 @@ void testEnsureMinTouchRect() {
   CHECK_EQ(corner.right(), 480);
   CHECK_EQ(corner.bottom(), 800);
   CHECK_EQ(corner.width, 44);
+}
+
+void testKeyGridReadoutLayout() {
+  // Picco-sized landscape drawer, including calibration insets and UI scales.
+  for (const int16_t rowHeight : {48, 60, 72}) {
+    const Rect body{24, 180, 752, 260};
+    const auto stacked = keyGridReadoutLayout(body, rowHeight, 220, 16, 16, false);
+    const auto beside = keyGridReadoutLayout(body, rowHeight, 220, 16, 16, true);
+    CHECK_EQ(beside.grid.y, body.y);
+    CHECK(beside.grid.height > stacked.grid.height);
+    CHECK(beside.readout.right() < beside.grid.x);
+    CHECK(beside.backspace.right() < beside.grid.x);
+    CHECK_EQ(beside.backspace.y, beside.readout.y);
+    CHECK_EQ(beside.backspace.height, beside.readout.height);
+    CHECK_EQ(beside.backspace.x, beside.readout.right() + 16);
+    const int16_t sideWidth = beside.grid.x - body.x - 16;
+    CHECK_EQ(beside.readout.x, body.x + (sideWidth - (220 + 16 + rowHeight)) / 2);
+    CHECK_EQ(beside.readout.y, body.y + (beside.grid.height - rowHeight) / 2);
+    CHECK(beside.grid.right() <= body.right());
+    CHECK(beside.grid.bottom() <= body.bottom());
+
+    FakeDrawTarget draw;
+    DeviceContext device;
+    device.width = 800;
+    device.height = 480;
+    InputSnapshot input;
+    InteractionBuffer<16> interactions;
+    Frame<16> frame(draw, device, input, interactions);
+    KeyGridKey keys[12]{};
+    for (int i = 0; i < 12; ++i) {
+      keys[i].label = "1";
+      keys[i].value = static_cast<int16_t>(i);
+    }
+    KeyGridProps props;
+    props.keys = keys;
+    props.rows = 4;
+    props.cols = 3;
+    props.action = 12;
+    props.inputMask = InputTouch;
+    props.gap = 8;
+    props.minTouchSize = 28;
+    ButtonProps backspace;
+    backspace.action = 13;
+    backspace.inputMask = InputTouch;
+    button(frame, beside.backspace, backspace);
+    keyGrid(frame, beside.grid, props);
+    InputSnapshot erase;
+    erase.touchReleased = true;
+    erase.touchX = beside.backspace.x + beside.backspace.width / 2;
+    erase.touchY = beside.backspace.y + beside.backspace.height / 2;
+    CHECK_EQ(interactions.route(erase).action, 13);
+    const int16_t cellW = (beside.grid.width - 16) / 3;
+    const int16_t cellH = (beside.grid.height - 24) / 4;
+    for (int i = 0; i < 12; ++i) {
+      // Both cell edges and its center must resolve to that key, never a neighbor.
+      for (const int16_t dx : {int16_t{0}, static_cast<int16_t>(cellW / 2), static_cast<int16_t>(cellW - 1)}) {
+        for (const int16_t dy : {int16_t{0}, static_cast<int16_t>(cellH / 2), static_cast<int16_t>(cellH - 1)}) {
+          InputSnapshot tap;
+          tap.touchReleased = true;
+          tap.touchX = beside.grid.x + (i % 3) * (cellW + 8) + dx;
+          tap.touchY = beside.grid.y + (i / 3) * (cellH + 8) + dy;
+          const auto event = interactions.route(tap);
+          CHECK_EQ(event.action, 12);
+          CHECK_EQ(event.value, i);
+        }
+      }
+    }
+  }
+  const Rect portrait{16, 200, 448, 500};
+  const auto unchanged = keyGridReadoutLayout(portrait, 60, 220, 16, 16, true);
+  CHECK_EQ(unchanged.readout.y, portrait.y);
+  CHECK_EQ(unchanged.grid.y, portrait.y + 76);
+  // A long readout must not squeeze the keypad into unreadable columns.
+  const auto longValue = keyGridReadoutLayout(Rect{0, 0, 752, 260}, 72, 600, 16, 16, true);
+  CHECK_EQ(longValue.grid.y, 88);
 }
 
 void testTouchRouting() {
@@ -1209,7 +1370,7 @@ void testListSectionHeadingPreview() {
     // First book = 61px, gap = 6px, section = 16 + 28 + 6px.
     // Second book starts at 117px and is complete at 178px.
     CHECK_EQ(nav.drawnRows, height < 178 ? 1 : 2);
-    CHECK_EQ(hits.count(), height < 178 ? 1u : 2u);
+    CHECK_EQ(hits.count(), height < 100 ? 1u : 2u);  // a drawn preview takes taps
     CHECK_EQ(draw.countKind(FakeDrawTarget::Op::Text), height < 100 ? 2u : 5u);
     if (height >= 100 && height < 178) {
       CHECK_EQ(draw.headingRect.y, body.y + 83);
@@ -1258,7 +1419,7 @@ void testScreenListContentSizing() {
     CHECK_EQ(nav.visibleRows, touch ? 3 : 6);
     screen.list(props);
     CHECK_EQ(nav.drawnRows, touch ? 3 : 6);
-    CHECK_EQ(hits.count(), touch ? 3u : 6u);
+    CHECK_EQ(hits.count(), touch ? 4u : 6u);  // touch: three rows and the preview
     CHECK_EQ(hits.data()[0].rect.height, props.rowHeight);
     // A swipe starts at the first not-fully-visible item, using the same
     // resolved policy on the next frame (including the tab selection offset).
@@ -1408,7 +1569,7 @@ void testListExactFitAndPreviewGeometry() {
     nav.syncToProps(body, 20, 2, 5, props);
     list(frame, body, props);
     CHECK_EQ(nav.drawnRows, height == 100 ? 3 : 2);
-    CHECK_EQ(interactions.count(), height == 100 ? 3u : 2u);
+    CHECK_EQ(interactions.count(), 3u);  // the preview takes taps
     CHECK_EQ(draw.valuesDrawn, 3); // extension also exists in the preview
     CHECK_EQ(draw.labelMaxLines, 2);
     CHECK_EQ(draw.labelRect.width, 104); // same slot after the extension
@@ -1482,7 +1643,11 @@ void testListPreviewPixels() {
       list(cropFrame, Rect{0, 0, W, 103}, props);
       maskTarget.fill(Rect{0, 0, W, 103}, Paint::solid(Color::Black));
       CHECK_EQ(fullHits.count(), 3u);
-      CHECK_EQ(cropHits.count(), 2u);
+      // The preview takes taps on its visible 23px only, and no button input.
+      CHECK_EQ(cropHits.count(), 3u);
+      CHECK_EQ(cropHits.data()[2].rect.y, 80);
+      CHECK_EQ(cropHits.data()[2].rect.height, 23);
+      CHECK_EQ(cropHits.data()[2].inputMask, static_cast<uint16_t>(InputTouch));
       for (size_t i = 0; i < sizeof(full); ++i)
         CHECK_EQ(cropped[i], static_cast<uint8_t>(full[i] | mask[i]));
       CHECK_EQ(cropTarget.clipRect().height, 32767);
@@ -1831,6 +1996,43 @@ void testListCanUseFullTitleWidthWithShortValue() {
   CHECK_EQ(fullWidthDraw.ops[2].rect.width, 424);
 }
 
+// A value too long for the row is the side that gives way: the label keeps its
+// own width, or half the row when it is long too.
+void testListLongValueGivesWayToLabel() {
+  ListItem item{};
+  item.label = "Username";
+  item.value = "a-very-long-user-name-that-cannot-fit-beside-its-label@a-long-mail-host.example.com";
+
+  ListProps props;
+  props.items = &item;
+  props.count = 1;
+  props.rowHeight = 48;
+  props.labelText.maxLines = 2;
+
+  DeviceContext device = makeDevice();
+  InputSnapshot input;
+  FakeDrawTarget draw;
+  InteractionBuffer<4> interactions;
+  Frame<4> frame(draw, device, input, interactions);
+  list(frame, Rect{0, 0, 480, 48}, props);
+
+  // Fill, value, then label. The label has its full single-line width and the
+  // value has the rest of the 464px band, less the gap.
+  const int16_t labelW = draw.measureText(0, item.label, props.labelText).width;
+  CHECK_EQ(draw.ops[2].rect.width, labelW);
+  CHECK_EQ(draw.ops[1].rect.width, 464 - 10 - labelW);
+  CHECK_EQ(draw.ops[1].rect.right(), 472);
+
+  // A long label and a long value share the band half and half.
+  item.label = "A label that is also far too long to fit beside the value on one line";
+  FakeDrawTarget bothLongDraw;
+  InteractionBuffer<4> bothLongInteractions;
+  Frame<4> bothLongFrame(bothLongDraw, device, input, bothLongInteractions);
+  list(bothLongFrame, Rect{0, 0, 480, 48}, props);
+  CHECK_EQ(bothLongDraw.ops[1].rect.width, 464 - 10 - 232);
+  CHECK_EQ(bothLongDraw.ops[2].rect.width, 232);
+}
+
 // RTL mirrors list()'s row layout: icon and label move to the trailing
 // (right) edge, value/toggle move to the leading (left) edge. Verifies both
 // halves of the swap against the same single-row fixture in one pass.
@@ -1932,6 +2134,59 @@ void testListRtlMirrorsToggleSide() {
   CHECK_EQ(rtlDraw.ops[1].kind, FakeDrawTarget::Op::Fill);
   CHECK_EQ(ltrDraw.ops[1].rect.x, 480 - 38 - 4);  // right edge in LTR
   CHECK_EQ(rtlDraw.ops[1].rect.x, 4);             // left edge (band.x + valueInset) in RTL
+}
+
+// valueIcon occupies the value slot: right edge in LTR, left edge in RTL, the
+// label is narrowed to leave it room, and a text value takes precedence.
+void testListValueIconSlot() {
+  static const uint8_t markBits[32] = {0};
+  BitmapRef mark{markBits, 16, 16, BitmapFormat::Mask1, false};
+
+  ListItem item{};
+  item.label = "A long book title that would otherwise use the whole row width";
+  item.valueIcon = &mark;
+
+  ListProps props;
+  props.items = &item;
+  props.count = 1;
+  props.rowHeight = 40;
+  props.valueInset = 4;
+  props.sidePadding = 0;
+
+  DeviceContext device = makeDevice();
+  InputSnapshot input;
+  auto draw = [&](FakeDrawTarget& target) {
+    InteractionBuffer<4> interactions;
+    Frame<4> frame(target, device, input, interactions);
+    list(frame, Rect{0, 0, 480, 40}, props);
+  };
+  auto first = [](const FakeDrawTarget& target, FakeDrawTarget::Op::Kind kind) -> const FakeDrawTarget::Op* {
+    for (size_t i = 0; i < target.opCount; ++i)
+      if (target.ops[i].kind == kind) return &target.ops[i];
+    return nullptr;
+  };
+
+  FakeDrawTarget ltr;
+  draw(ltr);
+  const auto* ltrIcon = first(ltr, FakeDrawTarget::Op::Bitmap);
+  const auto* ltrLabel = first(ltr, FakeDrawTarget::Op::Text);
+  CHECK(ltrIcon != nullptr);
+  CHECK(ltrLabel != nullptr);
+  if (ltrIcon) CHECK_EQ(ltrIcon->rect.x, 480 - 16 - 4);
+  if (ltrIcon && ltrLabel) CHECK(ltrLabel->rect.x + ltrLabel->rect.width <= ltrIcon->rect.x);
+
+  props.rtl = true;
+  FakeDrawTarget rtl;
+  draw(rtl);
+  const auto* rtlIcon = first(rtl, FakeDrawTarget::Op::Bitmap);
+  CHECK(rtlIcon != nullptr);
+  if (rtlIcon) CHECK_EQ(rtlIcon->rect.x, 4);
+
+  props.rtl = false;
+  item.value = "1.2 MB";
+  FakeDrawTarget withValue;
+  draw(withValue);
+  CHECK_EQ(withValue.countKind(FakeDrawTarget::Op::Bitmap), 0u);
 }
 
 void testButtonRegistersExpandedHit() {
@@ -3652,6 +3907,130 @@ void testQwertyKeyboardComponent() {
   CHECK_EQ(draw.countKind(FakeDrawTarget::Op::Line), 1u);  // Apps can restore the Space rule.
 }
 
+void testKeyboardBlackKeyFlash() {
+  FakeDrawTarget draw;
+  DeviceContext device = makeDevice();
+  InputSnapshot input;
+  InteractionBuffer<40> interactions;
+  Frame<40> frame(draw, device, input, interactions);
+
+  KeyboardProps props;
+  props.layout = &builtinKeyboardLayout(KeyboardLayoutId::QwertyEn);
+  props.keyAction = 400;
+  props.background = Paint::none();
+  keyboard(frame, Rect{0, 0, 480, 160}, props);
+
+  // With no panel fill, the first op is the first key's at-rest background.
+  CHECK_EQ(draw.ops[0].kind, FakeDrawTarget::Op::Fill);
+  CHECK_EQ(draw.ops[0].color, Color::White);
+  const Rect qRect = draw.ops[0].rect;
+  CHECK(qRect.width > 2 * (props.keyRadius + 1));
+
+  const auto overlaps = [](const Rect& a, const Rect& b) {
+    return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  };
+  const auto sameRect = [](const Rect& a, const Rect& b) {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+  };
+
+  // Default flash style: the flashing key paints the focused dither.
+  interactions.setFlash(400, 'q');
+  draw.opCount = 0;
+  interactions.clear();
+  keyboard(frame, Rect{0, 0, 480, 160}, props);
+  bool focusedDither = false;
+  for (size_t i = 0; i < draw.opCount; ++i) {
+    const FakeDrawTarget::Op& op = draw.ops[i];
+    focusedDither |= op.kind == FakeDrawTarget::Op::Fill && op.paint == PaintKind::Dither && sameRect(op.rect, qRect);
+  }
+  CHECK(focusedDither);
+
+  // BlackFill flash: a solid black square inset past the border and the
+  // corner anti-aliasing, the key at rest underneath, its label drawn
+  // white over it, and no dither — a flash cycle must only ever drive
+  // black/white pixels.
+  draw.opCount = 0;
+  interactions.clear();
+  keyboard(frame, Rect{0, 0, 480, 160}, props, std::true_type{});
+  const int16_t inset = static_cast<int16_t>(props.keyRadius) + 1;
+  const Rect want{static_cast<int16_t>(qRect.x + inset), static_cast<int16_t>(qRect.y + inset),
+                  static_cast<int16_t>(qRect.width - 2 * inset), static_cast<int16_t>(qRect.height - 2 * inset)};
+  bool blackSquare = false;
+  bool restFill = false;
+  bool ditherLeak = false;
+  bool whiteLabel = false;
+  size_t otherLabelOverKey = 0;
+  for (size_t i = 0; i < draw.opCount; ++i) {
+    const FakeDrawTarget::Op& op = draw.ops[i];
+    if (op.kind != FakeDrawTarget::Op::Fill) {
+      if (op.kind == FakeDrawTarget::Op::Text && overlaps(op.rect, qRect)) {
+        if (op.color == Color::White && op.align == TextAlign::Center) whiteLabel = true;
+        else ++otherLabelOverKey;
+      }
+      continue;
+    }
+    blackSquare |= op.paint == PaintKind::Solid && op.color == Color::Black && sameRect(op.rect, want);
+    restFill |= op.paint == PaintKind::Solid && op.color == Color::White && sameRect(op.rect, qRect);
+    ditherLeak |= op.paint == PaintKind::Dither && sameRect(op.rect, qRect);
+  }
+  CHECK(blackSquare);
+  CHECK(restFill);
+  CHECK(!ditherLeak);
+  // The label draws once, inverted white over the black square.
+  CHECK(whiteLabel);
+  CHECK_EQ(otherLabelOverKey, 0u);
+
+  // Only the flashing key gets the square; a same-action neighbour stays clean.
+  bool neighborBlack = false;
+  for (size_t i = 0; i < draw.opCount; ++i) {
+    const FakeDrawTarget::Op& op = draw.ops[i];
+    neighborBlack |= op.kind == FakeDrawTarget::Op::Fill && op.paint == PaintKind::Solid &&
+                     op.color == Color::Black && !sameRect(op.rect, want) && !overlaps(op.rect, qRect);
+  }
+  CHECK(!neighborBlack);
+
+  // Frame::isFlashing mirrors the buffer for components that repaint the
+  // flash target themselves.
+  CHECK(frame.isFlashing(400, 'q'));
+  CHECK(!frame.isFlashing(400, 'w'));
+  interactions.clearFlash();
+  CHECK(!frame.isFlashing(400, 'q'));
+
+  // An icon key (Delete) flashes its glyph white over the black square too,
+  // not a bare square: the glyph draws the same icon the resting key shows.
+  int16_t deleteValue = 0;
+  bool hasDelete = false;
+  for (uint8_t r = 0; r < props.layout->rowCount; ++r) {
+    for (uint8_t k = 0; k < props.layout->rows[r].count; ++k) {
+      const KeyboardKey& key = props.layout->rows[r].keys[k];
+      if (key.kind == KeyKind::Delete) {
+        deleteValue = key.value;
+        hasDelete = true;
+      }
+    }
+  }
+  CHECK(hasDelete);
+  interactions.setFlash(400, deleteValue);
+  draw.opCount = 0;
+  interactions.clear();
+  keyboard(frame, Rect{0, 0, 480, 160}, props, std::true_type{});
+  bool deleteGlyphOverSquare = false;
+  size_t blackSquares = 0;
+  Rect squareRect{};
+  for (size_t i = 0; i < draw.opCount; ++i) {
+    const FakeDrawTarget::Op& op = draw.ops[i];
+    if (op.kind == FakeDrawTarget::Op::Fill && op.paint == PaintKind::Solid && op.color == Color::Black) {
+      ++blackSquares;
+      squareRect = op.rect;
+    }
+    if (op.kind == FakeDrawTarget::Op::Bitmap && op.paint == PaintKind::Solid && op.color == Color::White) {
+      deleteGlyphOverSquare = overlaps(squareRect, op.rect);
+    }
+  }
+  CHECK(deleteGlyphOverSquare);
+  CHECK_EQ(blackSquares, 1u);
+}
+
 void testLocalizedKeyboardLayout() {
   FakeDrawTarget draw;
   DeviceContext device = makeDevice();
@@ -3822,6 +4201,12 @@ void testCompactLayoutsMatchBuiltin() {
   buildKeyboardLayout(other, KeyboardLayoutId::QwertzDe, true);
   CHECK(sameText(keyboardOutputFor(ru, 0x439), "\xd0\xb9"));  // й
   CHECK(sameText(keyboardAltOutputFor(ru, 0x435), "\xd1\x91"));  // е -> ё
+  // QwertzDe's ü/ß/ö ids (1101..1103) equal U+044D..U+044F; holding them must
+  // not case-flip into Cyrillic.
+  for (int16_t id = 1101; id <= 1103; ++id) {
+    const char* alt = keyboardAltOutputFor(other.layout, id);
+    CHECK(!alt || static_cast<unsigned char>(alt[0]) != 0xD0);
+  }
   CHECK(&buildKeyboardLayout(buffer, KeyboardLayoutId::QwertyEn) == &buffer.layout);
 }
 
@@ -5400,6 +5785,29 @@ void testCapsuleSlider() {
   CHECK_EQ(draw.opCount, opsBefore);
 }
 
+// Step icons replace the "-"/"+" labels: two bitmaps drawn, no glyph text.
+void testSliderRowStepIcons() {
+  FakeDrawTarget draw;
+  DeviceContext device = makeDevice();
+  InputSnapshot input;
+  InteractionBuffer<8> interactions;
+  Frame<8> frame(draw, device, input, interactions);
+
+  static const uint8_t pixels[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+  SliderRowProps props;
+  props.sliderValue = 50;
+  props.sliderAction = 1;
+  props.decrement = 2;
+  props.increment = 2;
+  props.decrementIcon = BitmapRef{pixels, 8, 4};
+  props.incrementIcon = BitmapRef{pixels, 8, 4};
+  sliderRow(frame, Rect{0, 0, 300, 76}, props);
+
+  CHECK_EQ(draw.countKind(FakeDrawTarget::Op::Text), 0u);
+  CHECK_EQ(draw.countKind(FakeDrawTarget::Op::Bitmap), 2u);
+  CHECK_EQ(interactions.count(), 3u);
+}
+
 // Caption + [-][capsule][+][toggle]: caption texts drawn, all four hits
 // registered, and the capsule spanning the gap between the step buttons.
 void testSliderRow() {
@@ -6052,11 +6460,15 @@ int main() {
   testRect();
   testDisplayTarget();
   testDisplayTargetAlphaFont();
+#if FREEINK_UI_GRAY16
+  testDisplayTargetGray16();
+#endif
   testCenteredDigitInk();
   testStackFillsExactly();
   testStackFlexRemainderWithTrailingFixed();
   testStackGaps();
   testEnsureMinTouchRect();
+  testKeyGridReadoutLayout();
   testTouchRouting();
   testDisabledSkipsTouch();
   testLongPressRouting();
@@ -6090,8 +6502,10 @@ int main() {
   testListNavScrollsClippedListWithinRowEstimate();
   testListNavFittingListKeepsFullWidthTouchRects();
   testListCanUseFullTitleWidthWithShortValue();
+  testListLongValueGivesWayToLabel();
   testListRtlMirrorsIconAndValueSides();
   testListRtlMirrorsToggleSide();
+  testListValueIconSlot();
   testButtonRegistersExpandedHit();
   testProgressBarClamps();
   testBatteryIndicator();
@@ -6123,6 +6537,7 @@ int main() {
   testEReaderSettingsComponents();
   testLvglParityControls();
   testQwertyKeyboardComponent();
+  testKeyboardBlackKeyFlash();
   testLocalizedKeyboardLayout();
   testGermanAndFrenchLetters();
   testCompactLayoutsMatchBuiltin();
@@ -6163,6 +6578,7 @@ int main() {
   testTextArea();
   testCapsuleSlider();
   testSliderRow();
+  testSliderRowStepIcons();
   testPublicationPage();
   testPublicationPageDescriptionPainter();
   testCatalogShelves();
