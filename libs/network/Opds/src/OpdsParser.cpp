@@ -284,6 +284,7 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
             self->entryEpubScore = epubScore;
             self->currentEntry.lcpLicense = isLcpType;
             self->currentEntry.purchase = rank == 0;
+            self->currentEntry.borrow = rank == 1;
             self->currentEntry.detail.clear();
             self->chosenLinkIsPurchase = self->currentEntry.purchase;
           }

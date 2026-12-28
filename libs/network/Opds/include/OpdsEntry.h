@@ -48,6 +48,9 @@ struct OpdsEntry {
   // Feed-inline cover art href (OPDS 2.0 `images`, OPDS 1.x image rel links);
   // the detail page's cover source when the publication has no self document.
   std::string coverHref;
+  // The chosen acquisition is a loan (rel borrow or subscribe): fetching it may
+  // check the book out, so it should only follow a request for that book.
+  bool borrow = false;
 };
 
 // Entry id marking a group's "see all" link; the UI supplies the label.

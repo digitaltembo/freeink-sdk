@@ -550,6 +550,7 @@ void Opds2Parser::commitPubLink() {
   pubAcqRank = link.acqRank;
   pubEpubScore = epubScore;
   currentEntry.purchase = link.acqRank == 0;
+  currentEntry.borrow = link.acqRank == 1;
   currentEntry.detail.clear();
   if (currentEntry.purchase && !link.priceValue.empty()) {
     currentEntry.detail = link.priceValue;
